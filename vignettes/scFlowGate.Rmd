@@ -1,0 +1,94 @@
+---
+title: "Getting started with scFlowGate"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with scFlowGate}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5)
+has_gg <- requireNamespace("ggplot2", quietly = TRUE)
+```
+
+scFlowGate annotates single cells the way a cytometrist gates a flow panel:
+CD45 > lineage > cell type, with each marker gene read as a smoothed 0-1
+"pseudo-intensity" and called negative, positive or bright.
+
+## The gates
+
+```{r}
+library(scFlowGate)
+gates <- fg_load_gates()
+length(unique(gates$cell_type))
+table(fg_lineage_gates()$level1)
+gates[gates$cell_type == "Regulatory T cell (Treg)", c("marker", "genes", "expression")]
+```
+
+`fg_gate_tree()` prints the whole hierarchy.
+
+## Gating cells
+
+Here a simulated blood sample stands in for real data (`fg_simulate()` draws counts
+whose populations follow the gate table). With your own data, pass a Seurat object,
+a SingleCellExperiment or a genes x cells matrix.
+
+```{r}
+sim <- fg_simulate(n_per_type = 30, context = "blood", seed = 1)
+res <- fg_gate(sim$counts, context = "blood", verbose = FALSE)
+res
+mean(res$calls$fg_cell_type == sim$truth)   # agreement with the simulated truth
+head(res$calls[, c("fg_path", "fg_score", "fg_ambiguous", "fg_qc_flag")])
+```
+
+Back-gating checks, as with a flow panel:
+
+```{r}
+fg_marker_check(res, "Regulatory T cell (Treg)")
+```
+
+```{r, eval = has_gg}
+fg_biaxial(res, "CD3E", "CD8A", parent = "T cell")
+```
+
+## Clusters and lineage QC
+
+Give cluster labels and each cluster is gated from its percent-positive profile,
+then compared with the single-cell calls inside it.
+
+```{r}
+res <- fg_gate(sim$counts, context = "blood", clusters = sim$truth, verbose = FALSE)
+head(res$clusters[, c("cluster_cell_type", "vote_frac", "lineage_purity", "qc_status")])
+table(res$clusters$qc_status)
+```
+
+```{r, eval = has_gg, fig.height = 6}
+fg_qc_plot(res) + ggplot2::theme(axis.text.x = ggplot2::element_blank())
+```
+
+## CD45 isoforms from junction reads
+
+RNA levels can't tell CD45RA from CD45RO. PTPRC splice-junction reads can. Here simulated
+junctions stand in for a STARsolo `SJ` matrix (`fg_read_starsolo_sj()`), and a toy locus
+stands in for `fg_ptprc_exons(gtf = ...)`.
+
+```{r}
+js  <- fg_simulate_ptprc_junctions(sim$truth, seed = 1, molecules = 6)
+iso <- fg_ptprc_isoforms(js$junctions, js$exons)
+res_iso <- fg_gate(sim$counts, context = "blood", clusters = sim$truth, isoform = iso,
+                   verbose = FALSE)
+naive_mem <- grepl("Naive CD4|memory CD4", sim$truth)
+c(rna_only = mean(res$calls$fg_cell_type[naive_mem] == sim$truth[naive_mem]),
+  with_isoforms = mean(res_iso$calls$fg_cell_type[naive_mem] == sim$truth[naive_mem]))
+res_iso$clusters[c("Naive CD4 T cell", "Effector memory CD4 T cell (TEM)"),
+                 c("cluster_cell_type", "iso_CD45RA", "iso_CD45RO", "iso_reads")]
+```
+
+## With Seurat
+
+```{r, eval = FALSE}
+obj <- scFlowGate(obj, context = "skin_cancer", clusters = "seurat_clusters")
+DimPlot(obj, group.by = "fg_cluster_cell_type", label = TRUE)
+DimPlot(obj, group.by = "fg_qc_flag")
+```
